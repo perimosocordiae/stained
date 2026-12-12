@@ -28,7 +28,11 @@ fn run_game(args: &Args) -> Option<RunInfo> {
         }
     };
     let ais = (0..args.players)
-        .map(|i| agent::create_agent(args.ai_levels[i % args.ai_levels.len()]))
+        .map(|i| {
+            agent::create_agent_by_index(
+                args.ai_levels[i % args.ai_levels.len()],
+            )
+        })
         .collect::<Vec<_>>();
     loop {
         if !args.quiet {

@@ -1,4 +1,6 @@
-use blau_api::{DynSafeGameAPI, GameAPI, PlayerInfo, Result};
+use std::ops::RangeInclusive;
+
+use blau_api::{GameAPI, PlayerInfo, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -65,10 +67,10 @@ impl StainedAPI {
         };
         Ok(PlayerView { game, winner_id })
     }
-    fn do_action<F: FnMut(&str, &str)>(
+    fn do_action(
         &mut self,
         action: &TurnAction,
-        mut notice_cb: F,
+        notice_cb: &mut dyn FnMut(&str, &str),
     ) -> Result<()> {
         let player_idx = self.state.curr_player_idx;
         // Take the action.
@@ -92,27 +94,29 @@ impl StainedAPI {
             if agent.is_none() { Some(idx) } else { None }
         })
     }
-    fn process_agents<F: FnMut(&str, &str)>(
+    fn process_agents(
         &mut self,
-        mut notice_cb: F,
+        notice_cb: &mut dyn FnMut(&str, &str),
     ) -> Result<()> {
         while !self.game_over
             && let Some(ai) = &self.agents[self.state.curr_player_idx]
         {
             let action = ai.choose_action(&self.state);
-            self.do_action(&action, &mut notice_cb)?;
+            self.do_action(&action, notice_cb)?;
         }
         Ok(())
     }
 }
 impl GameAPI for StainedAPI {
+    fn player_count_range() -> RangeInclusive<usize> {
+        2..=crate::constants::MAX_PLAYERS
+    }
+
     fn init(players: &[PlayerInfo], _params: Option<&str>) -> Result<Self> {
         let state = GameState::init(players.len())?;
         let player_ids = players.iter().map(|p| p.id.clone()).collect();
-        let agents = players
-            .iter()
-            .map(|p| p.level.map(|lvl| create_agent(1 + lvl as usize)))
-            .collect();
+        let agents =
+            players.iter().map(|p| p.level.map(create_agent)).collect();
         Ok(Self {
             state,
             player_ids,
@@ -121,20 +125,20 @@ impl GameAPI for StainedAPI {
         })
     }
 
-    fn restore(player_info: &[PlayerInfo], final_state: &str) -> Result<Self> {
+    fn restore(player_ids: &[String], final_state: &str) -> Result<Self> {
         let fs: FinalState = serde_json::from_str(final_state)?;
         Ok(Self {
             state: fs.game,
-            player_ids: player_info.iter().map(|p| p.id.clone()).collect(),
+            player_ids: player_ids.to_vec(),
             agents: vec![],
             game_over: true,
         })
     }
 
-    fn start<F: FnMut(&str, &str)>(
+    fn start(
         &mut self,
         game_id: i64,
-        mut notice_cb: F,
+        notice_cb: &mut dyn FnMut(&str, &str),
     ) -> Result<()> {
         let msg = format!(r#"{{"action": "start", "game_id": {game_id}}}"#);
         for idx in self.human_player_idxs() {
@@ -145,23 +149,21 @@ impl GameAPI for StainedAPI {
         Ok(())
     }
 
-    fn process_action<F: FnMut(&str, &str)>(
+    fn process_action(
         &mut self,
         action: &str,
-        mut notice_cb: F,
+        notice_cb: &mut dyn FnMut(&str, &str),
     ) -> Result<()> {
         if self.game_over {
             return Err("Game is over".into());
         }
         let action: TurnAction = serde_json::from_str(action)?;
-        self.do_action(&action, &mut notice_cb)?;
+        self.do_action(&action, notice_cb)?;
         // Advance to wait for the next player action.
-        self.process_agents(&mut notice_cb)?;
+        self.process_agents(notice_cb)?;
         Ok(())
     }
-}
 
-impl DynSafeGameAPI for StainedAPI {
     fn is_game_over(&self) -> bool {
         self.game_over
     }
@@ -201,12 +203,9 @@ impl DynSafeGameAPI for StainedAPI {
 
 #[test]
 fn exercise_api() {
-    let players = vec![
-        PlayerInfo::human("foo".into()),
-        PlayerInfo::human("bar".into()),
-    ];
+    let players = vec![PlayerInfo::human("foo"), PlayerInfo::human("bar")];
     let mut game: StainedAPI = GameAPI::init(&players, None).unwrap();
-    game.start(1234, |id, msg| {
+    game.start(1234, &mut |id, msg| {
         assert!(id == "foo" || id == "bar");
         assert_eq!(msg, "{\"action\": \"start\", \"game_id\": 1234}");
     })
@@ -216,12 +215,15 @@ fn exercise_api() {
     assert!(view_json.starts_with("{"), "{view_json}");
 
     let mut num_notices = 0;
-    game.process_action("{\"idx\": {\"SelectTemplate\": 0}}", |id, msg| {
-        assert!(id == "foo" || id == "bar");
-        assert!(msg.starts_with("{"), "{msg}");
-        assert!(msg.contains("\"turn_action\""), "{msg}");
-        num_notices += 1;
-    })
+    game.process_action(
+        "{\"idx\": {\"SelectTemplate\": 0}}",
+        &mut |id, msg| {
+            assert!(id == "foo" || id == "bar");
+            assert!(msg.starts_with("{"), "{msg}");
+            assert!(msg.contains("\"turn_action\""), "{msg}");
+            num_notices += 1;
+        },
+    )
     .unwrap();
     // Should have notified both players of the action.
     assert_eq!(num_notices, 2);
@@ -229,19 +231,19 @@ fn exercise_api() {
 
 #[test]
 fn self_play() {
-    let players = vec![
-        PlayerInfo::ai("bot1".into(), 1),
-        PlayerInfo::ai("bot2".into(), 1),
-    ];
+    let players =
+        vec![PlayerInfo::ai("bot1", 1, 5), PlayerInfo::ai("bot2", 1, 5)];
     let mut game: StainedAPI = GameAPI::init(&players, None).unwrap();
     // Run until game over
-    game.start(1234, |_, _| {}).unwrap();
+    game.start(1234, &mut |_, _| {}).unwrap();
     assert!(game.is_game_over());
     // Smoke test the final_state method.
     let final_state = game.final_state().unwrap();
     assert!(final_state.starts_with("{"), "{final_state}");
     // Check that we can restore from the final state.
-    let restored_game = match StainedAPI::restore(&players, &final_state) {
+    let player_ids: Vec<String> =
+        players.iter().map(|p| p.id.clone()).collect();
+    let restored_game = match StainedAPI::restore(&player_ids, &final_state) {
         Ok(g) => g,
         Err(e) => {
             panic!("Failed to restore game: {e}\nfrom JSON={final_state}")

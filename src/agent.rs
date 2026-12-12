@@ -3,13 +3,18 @@ use crate::constants::{BOARD_COLS, BOARD_ROWS};
 use crate::game::{GameState, Player};
 use crate::tool::{ToolData, ToolType};
 use crate::turn::{ActionType, TurnAction, TurnPhase};
+use blau_api::AiLevel;
 use rand::seq::{IndexedRandom, IteratorRandom};
 
 pub trait Agent {
     fn choose_action(&self, game: &GameState) -> TurnAction;
 }
 
-pub fn create_agent(_difficulty: usize) -> Box<dyn Agent + Send> {
+pub fn create_agent(_level: AiLevel) -> Box<dyn Agent + Send> {
+    create_agent_by_index(0)
+}
+
+pub fn create_agent_by_index(_difficulty: usize) -> Box<dyn Agent + Send> {
     Box::<RandomAgent>::default()
 }
 
@@ -201,9 +206,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_random_agent() -> Result<(), Box<dyn std::error::Error>> {
+    fn test_random_agent() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let mut game = GameState::init(2)?;
-        let agent = create_agent(0);
+        let agent = create_agent_by_index(0);
         // Select templates
         game.take_turn(&agent.choose_action(&game))?;
         game.take_turn(&agent.choose_action(&game))?;
