@@ -2,9 +2,33 @@ use crate::color::{Color, Dice};
 use crate::constants::{
     BOARD_COLS, BOARD_ROWS, NUM_COLORS, NUM_OBJECTIVES, NUM_ROUNDS,
 };
-use crate::game::{Board, GameState};
+use crate::game::{Board, GameState, diagonal_coords, neighbor_coords};
 use crate::objective::Objective;
 use crate::template::{BoardTemplate, Slot};
+
+#[derive(Clone, Copy)]
+pub(super) struct EvalCtx<'a> {
+    pub objectives: &'a [Objective; NUM_OBJECTIVES],
+    pub rounds_completed: usize,
+    pub secret: Option<Color>,
+    pub tokens: u8,
+}
+
+impl<'a> EvalCtx<'a> {
+    pub fn for_current(game: &'a GameState, known_secret: bool) -> Self {
+        let player = game.current_player();
+        Self {
+            objectives: &game.objectives,
+            rounds_completed: game.round_track.len(),
+            secret: known_secret.then_some(player.secret()),
+            tokens: player.tokens(),
+        }
+    }
+
+    pub fn with_tokens(self, tokens: u8) -> Self {
+        Self { tokens, ..self }
+    }
+}
 
 struct CellMasks {
     color: [[u8; BOARD_COLS]; BOARD_ROWS],
@@ -28,17 +52,8 @@ fn compute_cell_masks(board: &Board) -> CellMasks {
                 Slot::Face(f) if (1..=6).contains(&f) => 1 << (f - 1),
                 _ => (1 << 6) - 1,
             };
-            let nbrs = [
-                (r, c.wrapping_sub(1)),
-                (r, c.wrapping_add(1)),
-                (r.wrapping_sub(1), c),
-                (r.wrapping_add(1), c),
-            ];
-            for (nr, nc) in nbrs {
-                if nr < BOARD_ROWS
-                    && nc < BOARD_COLS
-                    && let Some(d) = board[nr][nc].die
-                {
+            for (nr, nc) in neighbor_coords((r, c)) {
+                if let Some(d) = board[nr][nc].die {
                     cm &= !(1 << (d.color as u8));
                     if (1..=6).contains(&d.face) {
                         fm &= !(1 << (d.face - 1));
@@ -52,32 +67,24 @@ fn compute_cell_masks(board: &Board) -> CellMasks {
     CellMasks { color, face }
 }
 
-pub fn eval_player(
+pub(super) fn eval_player(
     game: &GameState,
     player_idx: usize,
     known_secret: bool,
 ) -> f64 {
     let player = &game.players[player_idx];
-    eval_board(
-        player.board(),
-        player.tokens(),
-        if known_secret {
-            Some(player.secret())
-        } else {
-            None
-        },
-        &game.objectives,
-        game.round_track.len(),
-        game.is_finished(),
-    )
+    let ctx = EvalCtx {
+        objectives: &game.objectives,
+        rounds_completed: game.round_track.len(),
+        secret: known_secret.then_some(player.secret()),
+        tokens: player.tokens(),
+    };
+    eval_board(player.board(), ctx, game.is_finished())
 }
 
-pub fn eval_board(
+pub(super) fn eval_board(
     board: &Board,
-    tokens: u8,
-    secret: Option<Color>,
-    objectives: &[Objective; NUM_OBJECTIVES],
-    rounds_completed: usize,
+    ctx: EvalCtx<'_>,
     is_terminal: bool,
 ) -> f64 {
     let mut filled = 0i32;
@@ -91,7 +98,7 @@ pub fn eval_board(
             if let Some(d) = cell.die {
                 filled += 1;
                 total_pips += d.face as i32;
-                if secret == Some(d.color) {
+                if ctx.secret == Some(d.color) {
                     secret_pips += d.face as i32;
                 }
                 if (1..=6).contains(&d.face) {
@@ -102,7 +109,7 @@ pub fn eval_board(
         }
     }
 
-    let secret_val = if secret.is_some() {
+    let secret_val = if ctx.secret.is_some() {
         secret_pips as f64
     } else {
         0.2 * total_pips as f64
@@ -110,21 +117,22 @@ pub fn eval_board(
     let empty_slots = (BOARD_ROWS * BOARD_COLS) as i32 - filled;
 
     if is_terminal {
-        let obj_sum: i32 = objectives.iter().map(|o| o.score(board)).sum();
-        return obj_sum as f64 + secret_val + tokens as f64
+        let obj_sum: i32 = ctx.objectives.iter().map(|o| o.score(board)).sum();
+        return obj_sum as f64 + secret_val + ctx.tokens as f64
             - empty_slots as f64
             + 0.001 * secret_val
-            + 0.0001 * tokens as f64;
+            + 0.0001 * ctx.tokens as f64;
     }
 
-    let rounds_left_frac =
-        NUM_ROUNDS.saturating_sub(rounds_completed) as f64 / NUM_ROUNDS as f64;
+    let rounds_left_frac = NUM_ROUNDS.saturating_sub(ctx.rounds_completed)
+        as f64
+        / NUM_ROUNDS as f64;
     let masks = compute_cell_masks(board);
 
     // Base score: filled slots, secret pips, and tokens (with option value).
     let mut score = -(empty_slots as f64)
         + secret_val
-        + tokens as f64 * (1.0 + 0.35 * rounds_left_frac);
+        + ctx.tokens as f64 * (1.0 + 0.35 * rounds_left_frac);
 
     // Penalize dead and tightly constrained empty cells.
     let late_tightness = 0.8 + 0.6 * (1.0 - rounds_left_frac);
@@ -147,7 +155,7 @@ pub fn eval_board(
     }
 
     // Score each public objective with live potential.
-    for &obj in objectives {
+    for &obj in ctx.objectives {
         score += eval_objective(obj, board, &masks, &num_counts, &color_counts);
     }
 
@@ -332,20 +340,11 @@ fn eval_color_diagonals(board: &Board, masks: &CellMasks, pts: i32) -> f64 {
             let Some(die) = board[r][c].die else {
                 continue;
             };
-            let diags = [
-                (r.wrapping_sub(1), c.wrapping_sub(1)),
-                (r.wrapping_sub(1), c.wrapping_add(1)),
-                (r.wrapping_add(1), c.wrapping_sub(1)),
-                (r.wrapping_add(1), c.wrapping_add(1)),
-            ];
             let mut matched = false;
             let mut open_potential = false;
             let mut slot_potential = false;
             let cbit = 1 << (die.color as u8);
-            for (dr, dc) in diags {
-                if dr >= BOARD_ROWS || dc >= BOARD_COLS {
-                    continue;
-                }
+            for (dr, dc) in diagonal_coords((r, c)) {
                 if let Some(other) = board[dr][dc].die {
                     if other.color == die.color {
                         matched = true;
@@ -370,7 +369,7 @@ fn eval_color_diagonals(board: &Board, masks: &CellMasks, pts: i32) -> f64 {
     total * pts as f64
 }
 
-pub fn eval_template(
+pub(super) fn eval_template(
     template: &BoardTemplate,
     secret: Color,
     objectives: &[Objective; NUM_OBJECTIVES],
@@ -403,84 +402,85 @@ pub fn eval_template(
         }
     }
     score -= 0.18 * constrained as f64;
-
     for &obj in objectives {
-        match obj {
-            Objective::RowColors(pts) => {
-                for row in &template.slots {
-                    if has_dup_slot_color(row.iter().copied()) {
-                        score -= 0.5 * pts as f64;
-                    }
+        score +=
+            eval_template_objective(obj, template, &face_slots, &color_slots);
+    }
+    score
+}
+
+fn eval_template_objective(
+    obj: Objective,
+    template: &BoardTemplate,
+    face_slots: &[i32; 6],
+    color_slots: &[i32; NUM_COLORS],
+) -> f64 {
+    let mut score = 0.0;
+    match obj {
+        Objective::RowColors(pts) => {
+            for row in &template.slots {
+                if has_dup_slot_color(row.iter().copied()) {
+                    score -= 0.5 * pts as f64;
                 }
             }
-            Objective::ColumnColors(pts) => {
+        }
+        Objective::ColumnColors(pts) => {
+            for c in 0..BOARD_COLS {
+                if has_dup_slot_color(template.slots.iter().map(|row| row[c])) {
+                    score -= 0.5 * pts as f64;
+                }
+            }
+        }
+        Objective::RowNumbers(pts) => {
+            for row in &template.slots {
+                if has_dup_slot_face(row.iter().copied()) {
+                    score -= 0.5 * pts as f64;
+                }
+            }
+        }
+        Objective::ColumnNumbers(pts) => {
+            for c in 0..BOARD_COLS {
+                if has_dup_slot_face(template.slots.iter().map(|row| row[c])) {
+                    score -= 0.5 * pts as f64;
+                }
+            }
+        }
+        Objective::ColorDiagonals(pts) => {
+            for r in 0..BOARD_ROWS - 1 {
                 for c in 0..BOARD_COLS {
-                    if has_dup_slot_color(
-                        template.slots.iter().map(|row| row[c]),
-                    ) {
-                        score -= 0.5 * pts as f64;
-                    }
-                }
-            }
-            Objective::RowNumbers(pts) => {
-                for row in &template.slots {
-                    if has_dup_slot_face(row.iter().copied()) {
-                        score -= 0.5 * pts as f64;
-                    }
-                }
-            }
-            Objective::ColumnNumbers(pts) => {
-                for c in 0..BOARD_COLS {
-                    if has_dup_slot_face(
-                        template.slots.iter().map(|row| row[c]),
-                    ) {
-                        score -= 0.5 * pts as f64;
-                    }
-                }
-            }
-            Objective::ColorDiagonals(pts) => {
-                for r in 0..BOARD_ROWS - 1 {
-                    for c in 0..BOARD_COLS {
-                        if let Slot::Color(col) = template.slots[r][c] {
-                            if c > 0
-                                && template.slots[r + 1][c - 1]
-                                    == Slot::Color(col)
-                            {
-                                score += 0.7 * pts as f64;
-                            }
-                            if c + 1 < BOARD_COLS
-                                && template.slots[r + 1][c + 1]
-                                    == Slot::Color(col)
-                            {
-                                score += 0.7 * pts as f64;
-                            }
+                    if let Slot::Color(col) = template.slots[r][c] {
+                        if c > 0
+                            && template.slots[r + 1][c - 1] == Slot::Color(col)
+                        {
+                            score += 0.7 * pts as f64;
+                        }
+                        if c + 1 < BOARD_COLS
+                            && template.slots[r + 1][c + 1] == Slot::Color(col)
+                        {
+                            score += 0.7 * pts as f64;
                         }
                     }
                 }
             }
-            Objective::Pair12(pts) => {
-                score +=
-                    0.25 * pts as f64 * (face_slots[0] + face_slots[1]) as f64;
-            }
-            Objective::Pair34(pts) => {
-                score +=
-                    0.25 * pts as f64 * (face_slots[2] + face_slots[3]) as f64;
-            }
-            Objective::Pair56(pts) => {
-                score +=
-                    0.25 * pts as f64 * (face_slots[4] + face_slots[5]) as f64;
-            }
-            Objective::Numbers(pts) => {
-                let distinct = face_slots.iter().filter(|&&c| c > 0).count();
-                score += 0.2 * pts as f64 * distinct as f64;
-            }
-            Objective::Colors(pts) => {
-                let distinct = color_slots.iter().filter(|&&c| c > 0).count();
-                score += 0.2 * pts as f64 * distinct as f64;
-            }
+        }
+        Objective::Pair12(pts) => {
+            score += 0.25 * pts as f64 * (face_slots[0] + face_slots[1]) as f64;
+        }
+        Objective::Pair34(pts) => {
+            score += 0.25 * pts as f64 * (face_slots[2] + face_slots[3]) as f64;
+        }
+        Objective::Pair56(pts) => {
+            score += 0.25 * pts as f64 * (face_slots[4] + face_slots[5]) as f64;
+        }
+        Objective::Numbers(pts) => {
+            let distinct = face_slots.iter().filter(|&&c| c > 0).count();
+            score += 0.2 * pts as f64 * distinct as f64;
+        }
+        Objective::Colors(pts) => {
+            let distinct = color_slots.iter().filter(|&&c| c > 0).count();
+            score += 0.2 * pts as f64 * distinct as f64;
         }
     }
-
     score
 }
 

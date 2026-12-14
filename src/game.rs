@@ -678,29 +678,36 @@ impl Player {
         &self,
         objectives: &[Objective; NUM_OBJECTIVES],
     ) -> ScoreBreakdown {
-        let mut score = ScoreBreakdown::default();
-        // Score the objectives.
-        for (i, obj) in objectives.iter().enumerate() {
-            score.objectives[i] = obj.score(&self.board);
-        }
-        for cell in self.board.iter().flatten() {
-            match cell.die {
-                // One point for each pip matching our secret color
-                Some(die) => {
-                    if die.color == self.secret {
-                        score.secret_color += die.face as i32;
-                    }
-                }
-                // Minus one point for each slot without a die in it
-                None => {
-                    score.empty_slots -= 1;
+        score_board(&self.board, self.tokens, self.secret, objectives)
+    }
+}
+
+pub fn score_board(
+    board: &Board,
+    tokens: u8,
+    secret: Color,
+    objectives: &[Objective; NUM_OBJECTIVES],
+) -> ScoreBreakdown {
+    let mut score = ScoreBreakdown::default();
+    for (i, obj) in objectives.iter().enumerate() {
+        score.objectives[i] = obj.score(board);
+    }
+    for cell in board.iter().flatten() {
+        match cell.die {
+            // One point for each pip matching our secret color.
+            Some(die) => {
+                if die.color == secret {
+                    score.secret_color += die.face as i32;
                 }
             }
+            // Minus one point for each slot without a die in it.
+            None => {
+                score.empty_slots -= 1;
+            }
         }
-        // One point per unused token.
-        score.unused_tokens = self.tokens as i32;
-        score
     }
+    score.unused_tokens = tokens as i32;
+    score
 }
 
 pub fn can_place_on_board(
@@ -774,7 +781,7 @@ pub fn apply_board_move(
     Ok(die)
 }
 
-fn valid_moves_on_board(
+pub(crate) fn valid_moves_on_board(
     board: &Board,
     rules: PlacementRules,
     color_filter: Option<Color>,
@@ -829,7 +836,7 @@ impl ScoreBreakdown {
     }
 }
 
-fn neighbor_coords(
+pub(crate) fn neighbor_coords(
     coords: (usize, usize),
 ) -> impl Iterator<Item = (usize, usize)> {
     let (r, c) = coords;
@@ -843,7 +850,7 @@ fn neighbor_coords(
     .filter(|(r, c)| *r < BOARD_ROWS && *c < BOARD_COLS)
 }
 
-fn diagonal_coords(
+pub(crate) fn diagonal_coords(
     coords: (usize, usize),
 ) -> impl Iterator<Item = (usize, usize)> {
     let (r, c) = coords;
