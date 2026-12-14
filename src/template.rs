@@ -3,7 +3,7 @@ use crate::constants::{BOARD_COLS, BOARD_ROWS};
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Slot {
     Any,
@@ -20,7 +20,7 @@ impl Display for Slot {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardTemplate {
     pub slots: [[Slot; BOARD_COLS]; BOARD_ROWS],
     pub value: u8,

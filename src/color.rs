@@ -1,10 +1,10 @@
 use crate::constants::NUM_COLORS;
-use rand::prelude::IteratorRandom;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 use std::str::FromStr;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Color {
     #[serde(rename = "R")]
     Red,
@@ -50,7 +50,7 @@ pub const ALL_COLORS: [Color; NUM_COLORS] = [
     Color::Purple,
 ];
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Dice {
     pub color: Color,
     pub face: u8,
@@ -65,8 +65,21 @@ impl Serialize for Dice {
     where
         S: serde::Serializer,
     {
-        let s = format!("{}{}", self.color, self.face);
-        serializer.serialize_str(&s)
+        let color_byte = match self.color {
+            Color::Red => b'R',
+            Color::Yellow => b'Y',
+            Color::Green => b'G',
+            Color::Blue => b'B',
+            Color::Purple => b'P',
+        };
+        if self.face <= 9 {
+            let buf = [color_byte, b'0' + self.face];
+            let s = std::str::from_utf8(&buf).unwrap();
+            serializer.serialize_str(s)
+        } else {
+            let s = format!("{}{}", self.color, self.face);
+            serializer.serialize_str(&s)
+        }
     }
 }
 impl<'de> Deserialize<'de> for Dice {
@@ -74,49 +87,122 @@ impl<'de> Deserialize<'de> for Dice {
     where
         D: serde::Deserializer<'de>,
     {
-        let s: &str = Deserialize::deserialize(deserializer)?;
-        if s.len() != 2 {
-            return Err(serde::de::Error::custom(format!(
-                "Invalid dice format: {s}"
-            )));
+        struct DiceVisitor;
+        impl serde::de::Visitor<'_> for DiceVisitor {
+            type Value = Dice;
+
+            fn expecting(
+                &self,
+                formatter: &mut std::fmt::Formatter,
+            ) -> std::fmt::Result {
+                formatter.write_str("a 2-character dice string like \"B5\"")
+            }
+
+            fn visit_str<E>(self, s: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                let [color_byte, face_byte] = *s.as_bytes() else {
+                    return Err(E::custom(format!("Invalid dice format: {s}")));
+                };
+                let color = match color_byte {
+                    b'R' => Color::Red,
+                    b'Y' => Color::Yellow,
+                    b'G' => Color::Green,
+                    b'B' => Color::Blue,
+                    b'P' => Color::Purple,
+                    _ => return Err(E::custom(format!("Invalid color: {s}"))),
+                };
+                let face = match face_byte {
+                    b'0'..=b'6' => face_byte - b'0',
+                    _ => return Err(E::custom(format!("Invalid face: {s}"))),
+                };
+                Ok(Dice { color, face })
+            }
         }
-        let color = s[0..1].parse::<Color>().map_err(|_| {
-            serde::de::Error::custom(format!("Invalid color: {s}"))
-        })?;
-        let face = s[1..2].parse::<u8>().map_err(|_| {
-            serde::de::Error::custom(format!("Invalid face: {s}"))
-        })?;
-        Ok(Dice { color, face })
+        deserializer.deserialize_str(DiceVisitor)
     }
 }
 impl Dice {
-    pub fn roll(color: Color, rng: &mut impl rand::Rng) -> Self {
-        let face = (1..=6).choose(rng).unwrap_or(1);
+    pub fn roll(color: Color, rng: &mut impl Rng) -> Self {
+        let face = rng.random_range(1..=6);
         Self { color, face }
     }
-    pub fn reroll(&mut self, rng: &mut impl rand::Rng) {
-        self.face = (1..=6).choose(rng).unwrap_or(1);
+    pub fn reroll(&mut self, rng: &mut impl Rng) {
+        self.face = rng.random_range(1..=6);
     }
     pub fn flip(&mut self) {
-        self.face = 7 - self.face;
+        if (1..=6).contains(&self.face) {
+            self.face = 7 - self.face;
+        }
     }
     pub fn increment(&mut self) {
-        self.face = self.face.saturating_add(1);
+        if self.face < 6 {
+            self.face += 1;
+        }
     }
     pub fn decrement(&mut self) {
-        self.face = self.face.saturating_sub(1);
+        if self.face > 1 {
+            self.face -= 1;
+        }
     }
 }
 
-#[test]
-fn test_dice_serialization() {
-    let die = Dice {
-        color: Color::Blue,
-        face: 5,
-    };
-    let serialized = serde_json::to_string(&die).unwrap();
-    assert_eq!(serialized, r#""B5""#);
-    let deserialized: Dice = serde_json::from_str(&serialized).unwrap();
-    assert_eq!(deserialized.color, Color::Blue);
-    assert_eq!(deserialized.face, 5);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_dice_serialization() {
+        let die = Dice {
+            color: Color::Blue,
+            face: 5,
+        };
+        let serialized = serde_json::to_string(&die).unwrap();
+        assert_eq!(serialized, r#""B5""#);
+        let deserialized: Dice = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(deserialized, die);
+
+        // Deserializing from owned serde_json::Value and wildcard face 0.
+        let wild: Dice =
+            serde_json::from_value(serde_json::json!("R0")).unwrap();
+        assert_eq!(
+            wild,
+            Dice {
+                color: Color::Red,
+                face: 0
+            }
+        );
+
+        // Multi-byte UTF-8 with byte len == 2 must return Err, not panic.
+        assert!(serde_json::from_str::<Dice>(r#""é""#).is_err());
+        assert!(serde_json::from_str::<Dice>(r#""B7""#).is_err());
+        assert!(serde_json::from_str::<Dice>(r#""X3""#).is_err());
+        assert!(serde_json::from_str::<Dice>(r#""B12""#).is_err());
+    }
+
+    #[test]
+    fn test_dice_mutations() {
+        let mut die = Dice {
+            color: Color::Red,
+            face: 2,
+        };
+        die.flip();
+        assert_eq!(die.face, 5);
+        die.increment();
+        assert_eq!(die.face, 6);
+        die.increment();
+        assert_eq!(die.face, 6);
+        die.face = 1;
+        die.decrement();
+        assert_eq!(die.face, 1);
+
+        // Wildcard face 0 must not flip to 7.
+        let mut wild = Dice {
+            color: Color::Green,
+            face: 0,
+        };
+        wild.flip();
+        assert_eq!(wild.face, 0);
+    }
 }

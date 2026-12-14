@@ -1,10 +1,10 @@
 pub mod agent;
 pub mod api;
-mod board;
-mod color;
+pub mod board;
+pub mod color;
 pub mod constants;
 pub mod game;
-mod objective;
-mod template;
-mod tool;
+pub mod objective;
+pub mod template;
+pub mod tool;
 pub mod turn;

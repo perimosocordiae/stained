@@ -9,7 +9,13 @@ struct Args {
     quiet: bool,
     #[clap(long, default_value_t = 1)]
     repeats: usize,
-    #[clap(long, value_parser, value_delimiter = ',', default_value = "0,1")]
+    #[clap(
+        long,
+        value_parser,
+        value_delimiter = ',',
+        num_args = 1..,
+        default_value = "0,1"
+    )]
     ai_levels: Vec<usize>,
 }
 
@@ -70,23 +76,23 @@ fn run_game(args: &Args) -> Option<RunInfo> {
 
 struct Stats {
     count: usize,
-    min: i32,
-    max: i32,
-    sum: i32,
-    sum_sq: i32,
+    min: f64,
+    max: f64,
+    mean: f64,
+    m2: f64,
 }
 impl Stats {
     fn new() -> Self {
         Stats {
             count: 0,
-            min: i32::MAX,
-            max: i32::MIN,
-            sum: 0,
-            sum_sq: 0,
+            min: f64::INFINITY,
+            max: f64::NEG_INFINITY,
+            mean: 0.0,
+            m2: 0.0,
         }
     }
 
-    fn add(&mut self, value: i32) {
+    fn add(&mut self, value: f64) {
         self.count += 1;
         if value < self.min {
             self.min = value;
@@ -94,17 +100,22 @@ impl Stats {
         if value > self.max {
             self.max = value;
         }
-        self.sum += value;
-        self.sum_sq += value * value;
+        let delta = value - self.mean;
+        self.mean += delta / self.count as f64;
+        let delta2 = value - self.mean;
+        self.m2 += delta * delta2;
     }
 
     fn report(&self, name: &str) {
-        let mean = self.sum as f64 / self.count as f64;
-        let variance = (self.sum_sq as f64 / self.count as f64) - (mean * mean);
+        if self.count == 0 {
+            return;
+        }
+        let variance = (self.m2 / self.count as f64).max(0.0);
         println!(
-            "{name}: min={}, max={}, mean={mean:.2}, stddev={:.2}",
+            "{name}: min={}, max={}, mean={:.2}, stddev={:.2}",
             self.min,
             self.max,
+            self.mean,
             variance.sqrt()
         );
     }
@@ -119,12 +130,12 @@ fn main() {
     for _ in 0..args.repeats {
         let start_time = std::time::Instant::now();
         if let Some(info) = run_game(&args) {
-            score_stats.add(info.winner_score);
-            unfilled_stats.add(info.winner_unfilled);
+            score_stats.add(info.winner_score as f64);
+            unfilled_stats.add(info.winner_unfilled as f64);
             win_counts[info.winner_idx] += 1;
         }
         let elapsed = start_time.elapsed();
-        time_stats.add(elapsed.as_micros() as i32);
+        time_stats.add(elapsed.as_micros() as f64);
     }
     println!(
         "{} out of {} games were successful",

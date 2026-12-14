@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::tool::{Tool, ToolData, ToolType};
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TurnPhase {
     SelectTemplate,
     FirstDraft,
@@ -10,7 +10,7 @@ pub enum TurnPhase {
     GameOver,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnAction {
     pub idx: ActionType,
     pub coords: Option<(usize, usize)>,
@@ -26,7 +26,7 @@ impl TurnAction {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActionType {
     SelectTemplate(usize),
     // Option<u8> is for tools that draft with a player-specified face

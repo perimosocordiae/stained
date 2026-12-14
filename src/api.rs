@@ -38,34 +38,28 @@ pub struct StainedAPI {
     player_ids: Vec<String>,
     // None if human player
     agents: Vec<Option<Box<dyn Agent + Send>>>,
-    // Indicates if the game is over
-    game_over: bool,
 }
 
 impl StainedAPI {
-    fn view(&self, player_idx: usize) -> Result<PlayerView<'_>> {
+    fn winner_id(&self) -> Option<&str> {
+        self.state
+            .winner_idx()
+            .and_then(|idx| self.player_ids.get(idx))
+            .map(String::as_str)
+    }
+    fn view_with_winner<'a>(
+        &'a self,
+        player_idx: usize,
+        winner_id: Option<&'a str>,
+    ) -> PlayerView<'a> {
         let mut game = self.state.clone();
-        let winner_id = if self.game_over {
-            let scores = game.player_scores();
-            let max_score = scores.iter().map(|s| s.total()).max().unwrap();
-            let max_indices: Vec<usize> = scores
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, score)| {
-                    if score.total() == max_score {
-                        Some(idx)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            // TODO: Handle ties properly
-            Some(self.player_ids[max_indices[0]].as_str())
-        } else {
+        if !self.state.is_finished() {
             game.redact_secrets(player_idx);
-            None
-        };
-        Ok(PlayerView { game, winner_id })
+        }
+        PlayerView { game, winner_id }
+    }
+    fn view(&self, player_idx: usize) -> PlayerView<'_> {
+        self.view_with_winner(player_idx, self.winner_id())
     }
     fn do_action(
         &mut self,
@@ -74,13 +68,14 @@ impl StainedAPI {
     ) -> Result<()> {
         let player_idx = self.state.curr_player_idx;
         // Take the action.
-        self.game_over = self.state.take_turn(action)?;
+        self.state.take_turn(action)?;
+        let winner_id = self.winner_id();
         // Notify all human players of the action.
         for idx in self.human_player_idxs() {
             let notice = ActionNotice {
                 player_idx,
                 turn_action: action,
-                my_view: self.view(idx)?,
+                my_view: self.view_with_winner(idx, winner_id),
             };
             notice_cb(
                 self.player_ids[idx].as_str(),
@@ -98,10 +93,12 @@ impl StainedAPI {
         &mut self,
         notice_cb: &mut dyn FnMut(&str, &str),
     ) -> Result<()> {
-        while !self.game_over
+        while !self.state.is_finished()
             && let Some(ai) = &self.agents[self.state.curr_player_idx]
         {
-            let action = ai.choose_action(&self.state);
+            let mut ai_view = self.state.clone();
+            ai_view.redact_secrets(self.state.curr_player_idx);
+            let action = ai.choose_action(&ai_view);
             self.do_action(&action, notice_cb)?;
         }
         Ok(())
@@ -121,17 +118,26 @@ impl GameAPI for StainedAPI {
             state,
             player_ids,
             agents,
-            game_over: false,
         })
     }
 
     fn restore(player_ids: &[String], final_state: &str) -> Result<Self> {
         let fs: FinalState = serde_json::from_str(final_state)?;
+        if !fs.game.is_finished() {
+            return Err("Restored game state is not finished".into());
+        }
+        if player_ids.len() != fs.game.players.len() {
+            return Err(
+                "Player ID count does not match restored game state".into()
+            );
+        }
+        if fs.game.curr_player_idx >= fs.game.players.len() {
+            return Err("Invalid current player index in restored state".into());
+        }
         Ok(Self {
             state: fs.game,
             player_ids: player_ids.to_vec(),
             agents: vec![],
-            game_over: true,
         })
     }
 
@@ -154,7 +160,7 @@ impl GameAPI for StainedAPI {
         action: &str,
         notice_cb: &mut dyn FnMut(&str, &str),
     ) -> Result<()> {
-        if self.game_over {
+        if self.state.is_finished() {
             return Err("Game is over".into());
         }
         let action: TurnAction = serde_json::from_str(action)?;
@@ -165,11 +171,11 @@ impl GameAPI for StainedAPI {
     }
 
     fn is_game_over(&self) -> bool {
-        self.game_over
+        self.state.is_finished()
     }
 
     fn final_state(&self) -> Result<String> {
-        if !self.game_over {
+        if !self.state.is_finished() {
             return Err("Game is not finished".into());
         }
         let fs = FinalState {
@@ -185,7 +191,7 @@ impl GameAPI for StainedAPI {
             .iter()
             .position(|id| id == player_id)
             .ok_or("Unknown player ID")?;
-        serde_json::to_string(&self.view(player_idx)?).map_err(|e| e.into())
+        serde_json::to_string(&self.view(player_idx)).map_err(|e| e.into())
     }
 
     fn current_player_id(&self) -> &str {
@@ -250,4 +256,7 @@ fn self_play() {
         }
     };
     assert!(restored_game.is_game_over());
+
+    // Mismatched player count must fail restore cleanly.
+    assert!(StainedAPI::restore(&player_ids[..1], &final_state).is_err());
 }

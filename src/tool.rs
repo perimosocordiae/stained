@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tool {
     pub tool_type: ToolType,
     pub cost: u8,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolType {
     // Tools that modify the draft pool.
     BumpDraftedDie, // +/- 1
@@ -40,7 +40,7 @@ pub const ALL_TOOL_TYPES: [ToolType; 7] = [
     ToolType::PlaceIgnoringAdjacency,
 ];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolData {
     BumpDraftedDie {
         draft_idx: usize,
@@ -79,42 +79,30 @@ pub enum ToolData {
     PlaceIgnoringAdjacency,
 }
 impl ToolData {
+    pub fn tool_type(&self) -> ToolType {
+        match self {
+            Self::BumpDraftedDie { .. } => ToolType::BumpDraftedDie,
+            Self::FlipDraftedDie { .. } => ToolType::FlipDraftedDie,
+            Self::RerollDraftedDie { .. } => ToolType::RerollDraftedDie,
+            Self::SwapDraftedDieWithRoundTrack { .. } => {
+                ToolType::SwapDraftedDieWithRoundTrack
+            }
+            Self::SwapDraftedDieWithBag { .. } => {
+                ToolType::SwapDraftedDieWithBag
+            }
+            Self::RerollAllDiceInPool => ToolType::RerollAllDiceInPool,
+            Self::MoveDieIgnoringColor { .. } => ToolType::MoveDieIgnoringColor,
+            Self::MoveDieIgnoringValue { .. } => ToolType::MoveDieIgnoringValue,
+            Self::MoveExactlyTwoDice { .. } => ToolType::MoveExactlyTwoDice,
+            Self::MoveUpToTwoDiceMatchingColor { .. } => {
+                ToolType::MoveUpToTwoDiceMatchingColor
+            }
+            Self::DraftTwoDice => ToolType::DraftTwoDice,
+            Self::PlaceIgnoringAdjacency => ToolType::PlaceIgnoringAdjacency,
+        }
+    }
+
     pub fn matches_type(&self, tool_type: ToolType) -> bool {
-        matches!(
-            (self, tool_type),
-            (Self::BumpDraftedDie { .. }, ToolType::BumpDraftedDie)
-                | (Self::FlipDraftedDie { .. }, ToolType::FlipDraftedDie)
-                | (Self::RerollDraftedDie { .. }, ToolType::RerollDraftedDie)
-                | (
-                    Self::SwapDraftedDieWithRoundTrack { .. },
-                    ToolType::SwapDraftedDieWithRoundTrack
-                )
-                | (
-                    Self::SwapDraftedDieWithBag { .. },
-                    ToolType::SwapDraftedDieWithBag
-                )
-                | (Self::RerollAllDiceInPool, ToolType::RerollAllDiceInPool)
-                | (
-                    Self::MoveDieIgnoringColor { .. },
-                    ToolType::MoveDieIgnoringColor
-                )
-                | (
-                    Self::MoveDieIgnoringValue { .. },
-                    ToolType::MoveDieIgnoringValue
-                )
-                | (
-                    Self::MoveExactlyTwoDice { .. },
-                    ToolType::MoveExactlyTwoDice
-                )
-                | (
-                    Self::MoveUpToTwoDiceMatchingColor { .. },
-                    ToolType::MoveUpToTwoDiceMatchingColor
-                )
-                | (Self::DraftTwoDice, ToolType::DraftTwoDice)
-                | (
-                    Self::PlaceIgnoringAdjacency,
-                    ToolType::PlaceIgnoringAdjacency
-                )
-        )
+        self.tool_type() == tool_type
     }
 }

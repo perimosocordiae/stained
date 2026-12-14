@@ -1,9 +1,9 @@
 use crate::board::BoardCell;
-use crate::color::{ALL_COLORS, Color, Dice};
+use crate::color::{Color, Dice};
 use crate::constants::{BOARD_COLS, BOARD_ROWS, NUM_COLORS};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Objective {
     ColumnNumbers(i32),
     RowNumbers(i32),
@@ -47,7 +47,7 @@ impl Objective {
                     .count() as i32
             }
             Objective::Numbers(n) => {
-                n * (1..=6).map(|i| count_number(board, i)).min().unwrap_or(0)
+                n * count_numbers(board).into_iter().min().unwrap_or(0)
             }
             Objective::ColumnColors(n) => {
                 n * (0..BOARD_COLS)
@@ -63,20 +63,19 @@ impl Objective {
                     .count() as i32
             }
             Objective::Colors(n) => {
-                n * ALL_COLORS
-                    .iter()
-                    .map(|&c| count_color(board, c))
-                    .min()
-                    .unwrap_or(0)
+                n * count_colors(board).into_iter().min().unwrap_or(0)
             }
             Objective::Pair12(n) => {
-                n * count_number(board, 1).min(count_number(board, 2))
+                let counts = count_numbers(board);
+                n * counts[0].min(counts[1])
             }
             Objective::Pair34(n) => {
-                n * count_number(board, 3).min(count_number(board, 4))
+                let counts = count_numbers(board);
+                n * counts[2].min(counts[3])
             }
             Objective::Pair56(n) => {
-                n * count_number(board, 5).min(count_number(board, 6))
+                let counts = count_numbers(board);
+                n * counts[4].min(counts[5])
             }
             Objective::ColorDiagonals(n) => n * color_diagonals(board),
         }
@@ -86,8 +85,10 @@ impl Objective {
 fn distinct_numbers<'a>(cells: impl Iterator<Item = &'a BoardCell>) -> bool {
     let mut seen = [false; 6];
     for cell in cells {
-        if let Some(Dice { face, .. }) = cell.die {
-            let idx = face as usize - 1;
+        if let Some(Dice { face, .. }) = cell.die
+            && (1..=6).contains(&face)
+        {
+            let idx = (face - 1) as usize;
             if seen[idx] {
                 return false;
             }
@@ -114,21 +115,27 @@ fn distinct_colors<'a>(cells: impl Iterator<Item = &'a BoardCell>) -> bool {
     true
 }
 
-fn count_number(board: &[[BoardCell; BOARD_COLS]; BOARD_ROWS], n: u8) -> i32 {
-    board
-        .iter()
-        .flatten()
-        .filter(|cell| matches!(cell.die, Some(Dice { face, .. }) if face == n))
-        .count() as i32
+fn count_numbers(board: &[[BoardCell; BOARD_COLS]; BOARD_ROWS]) -> [i32; 6] {
+    let mut counts = [0; 6];
+    for cell in board.iter().flatten() {
+        if let Some(Dice { face, .. }) = cell.die
+            && (1..=6).contains(&face)
+        {
+            counts[(face - 1) as usize] += 1;
+        }
+    }
+    counts
 }
-fn count_color(board: &[[BoardCell; BOARD_COLS]; BOARD_ROWS], c: Color) -> i32 {
-    board
-        .iter()
-        .flatten()
-        .filter(
-            |cell| matches!(cell.die, Some(Dice { color, .. }) if color == c),
-        )
-        .count() as i32
+fn count_colors(
+    board: &[[BoardCell; BOARD_COLS]; BOARD_ROWS],
+) -> [i32; NUM_COLORS] {
+    let mut counts = [0; NUM_COLORS];
+    for cell in board.iter().flatten() {
+        if let Some(Dice { color, .. }) = cell.die {
+            counts[color as usize] += 1;
+        }
+    }
+    counts
 }
 
 fn color_diagonals(board: &[[BoardCell; BOARD_COLS]; BOARD_ROWS]) -> i32 {
@@ -150,7 +157,7 @@ fn color_diagonals(board: &[[BoardCell; BOARD_COLS]; BOARD_ROWS]) -> i32 {
     count
 }
 
-fn has_diag(row: &[BoardCell], j: usize, color: Color) -> bool {
+fn has_diag(row: &[BoardCell; BOARD_COLS], j: usize, color: Color) -> bool {
     (j > 0 && matches!(row[j - 1].die, Some(d) if d.color == color))
         || (j < BOARD_COLS - 1
             && matches!(row[j + 1].die, Some(d) if d.color == color))
@@ -171,7 +178,7 @@ mod tests {
             color: Color::Blue,
             face: 4,
         });
-        let row = [empty.clone(), red, blue, empty.clone(), empty];
+        let row = [empty, red, blue, empty, empty];
 
         assert!(has_diag(&row, 0, Color::Red), "red @ 0 has diag");
         assert!(!has_diag(&row, 0, Color::Blue), "blue @ 0 no diag");
@@ -200,37 +207,55 @@ mod tests {
         // . B . R .
         // . . R . B
         let board = [
-            [
-                empty.clone(),
-                red.clone(),
-                empty.clone(),
-                empty.clone(),
-                empty.clone(),
-            ],
-            [
-                red.clone(),
-                empty.clone(),
-                blue.clone(),
-                empty.clone(),
-                empty.clone(),
-            ],
-            [
-                empty.clone(),
-                blue.clone(),
-                empty.clone(),
-                red.clone(),
-                empty.clone(),
-            ],
-            [
-                empty.clone(),
-                empty.clone(),
-                red.clone(),
-                empty.clone(),
-                blue.clone(),
-            ],
+            [empty, red, empty, empty, empty],
+            [red, empty, blue, empty, empty],
+            [empty, blue, empty, red, empty],
+            [empty, empty, red, empty, blue],
         ];
 
         assert_eq!(color_diagonals(&board), 6);
         assert_eq!(Objective::ColorDiagonals(2).score(&board), 12);
+    }
+
+    #[test]
+    fn test_count_and_distinct_objectives() {
+        let mut board = [[BoardCell::default(); BOARD_COLS]; BOARD_ROWS];
+        // Fill row 0 with 5 distinct colors and faces 1..=5, plus a 6 in row 1.
+        let colors = [
+            Color::Red,
+            Color::Yellow,
+            Color::Green,
+            Color::Blue,
+            Color::Purple,
+        ];
+        for (c, &color) in colors.iter().enumerate() {
+            board[0][c] = BoardCell::with_die(Dice {
+                color,
+                face: (c + 1) as u8,
+            });
+        }
+        board[1][0] = BoardCell::with_die(Dice {
+            color: Color::Blue,
+            face: 6,
+        });
+        assert_eq!(Objective::RowColors(6).score(&board), 6);
+        assert_eq!(Objective::RowNumbers(5).score(&board), 5);
+        assert_eq!(Objective::Colors(4).score(&board), 4);
+        assert_eq!(Objective::Numbers(5).score(&board), 5);
+        assert_eq!(Objective::Pair12(2).score(&board), 2);
+        assert_eq!(Objective::Pair34(2).score(&board), 2);
+        assert_eq!(Objective::Pair56(2).score(&board), 2);
+
+        // Out-of-range face values must not panic.
+        board[2][0] = BoardCell::with_die(Dice {
+            color: Color::Red,
+            face: 0,
+        });
+        board[2][1] = BoardCell::with_die(Dice {
+            color: Color::Red,
+            face: 7,
+        });
+        assert_eq!(Objective::RowNumbers(5).score(&board), 5);
+        assert_eq!(Objective::Numbers(5).score(&board), 5);
     }
 }
