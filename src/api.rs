@@ -221,15 +221,12 @@ fn exercise_api() {
     assert!(view_json.starts_with("{"), "{view_json}");
 
     let mut num_notices = 0;
-    game.process_action(
-        "{\"idx\": {\"SelectTemplate\": 0}}",
-        &mut |id, msg| {
-            assert!(id == "foo" || id == "bar");
-            assert!(msg.starts_with("{"), "{msg}");
-            assert!(msg.contains("\"turn_action\""), "{msg}");
-            num_notices += 1;
-        },
-    )
+    game.process_action("{\"SelectTemplate\": 0}", &mut |id, msg| {
+        assert!(id == "foo" || id == "bar");
+        assert!(msg.starts_with("{"), "{msg}");
+        assert!(msg.contains("\"turn_action\""), "{msg}");
+        num_notices += 1;
+    })
     .unwrap();
     // Should have notified both players of the action.
     assert_eq!(num_notices, 2);

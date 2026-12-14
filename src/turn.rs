@@ -1,6 +1,5 @@
+use crate::tool::ToolData;
 use serde::{Deserialize, Serialize};
-
-use crate::tool::{Tool, ToolData, ToolType};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TurnPhase {
@@ -11,37 +10,34 @@ pub enum TurnPhase {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnAction {
-    pub idx: ActionType,
-    pub coords: Option<(usize, usize)>,
-    pub tool: Option<ToolData>,
+pub struct TurnState {
+    pub used_tool: bool,
+    pub drafts_remaining: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locked_draft_idx: Option<usize>,
+    pub ignore_adjacency: bool,
 }
-impl TurnAction {
-    pub fn pass() -> Self {
+impl Default for TurnState {
+    fn default() -> Self {
         Self {
-            idx: ActionType::DraftDie(0, None),
-            coords: None,
-            tool: None,
+            used_tool: false,
+            drafts_remaining: 1,
+            locked_draft_idx: None,
+            ignore_adjacency: false,
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ActionType {
+pub enum TurnAction {
     SelectTemplate(usize),
-    // Option<u8> is for tools that draft with a player-specified face
-    DraftDie(usize, Option<u8>),
-    UseTool(usize),
-}
-
-impl Tool {
-    pub fn in_wrong_phase(&self, phase: TurnPhase) -> bool {
-        matches!(
-            (phase, self.tool_type),
-            (TurnPhase::SelectTemplate, _)
-                | (TurnPhase::GameOver, _)
-                | (TurnPhase::FirstDraft, ToolType::RerollAllDiceInPool)
-                | (TurnPhase::SecondDraft, ToolType::DraftTwoDice)
-        )
-    }
+    DraftDie {
+        draft_idx: usize,
+        coords: (usize, usize),
+        // Only used for wildcard dice (e.g., after SwapDraftedDieWithBag).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        face: Option<u8>,
+    },
+    UseTool(ToolData),
+    Pass,
 }

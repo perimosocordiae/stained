@@ -1,9 +1,15 @@
+use crate::turn::TurnPhase;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tool {
     pub tool_type: ToolType,
     pub cost: u8,
+}
+impl Tool {
+    pub fn in_wrong_phase(&self, phase: TurnPhase) -> bool {
+        self.tool_type.in_wrong_phase(phase)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,21 +30,38 @@ pub enum ToolType {
     DraftTwoDice, // only before first draft, skips second draft
     PlaceIgnoringAdjacency,
 }
-// TODO: Uncomment tools as they are implemented.
-pub const ALL_TOOL_TYPES: [ToolType; 7] = [
+impl ToolType {
+    pub fn in_wrong_phase(self, phase: TurnPhase) -> bool {
+        matches!(
+            (phase, self),
+            (TurnPhase::SelectTemplate, _)
+                | (TurnPhase::GameOver, _)
+                | (TurnPhase::FirstDraft, ToolType::RerollAllDiceInPool)
+                | (TurnPhase::SecondDraft, ToolType::DraftTwoDice)
+        )
+    }
+}
+
+pub const ALL_TOOL_TYPES: [ToolType; 12] = [
     ToolType::BumpDraftedDie,
     ToolType::FlipDraftedDie,
     ToolType::RerollDraftedDie,
     ToolType::SwapDraftedDieWithRoundTrack,
     ToolType::SwapDraftedDieWithBag,
     ToolType::RerollAllDiceInPool,
-    // ToolType::MoveDieIgnoringColor,
-    // ToolType::MoveDieIgnoringValue,
-    // ToolType::MoveExactlyTwoDice,
-    // ToolType::MoveUpToTwoDiceMatchingColor,
-    // ToolType::DraftTwoDice,
+    ToolType::MoveDieIgnoringColor,
+    ToolType::MoveDieIgnoringValue,
+    ToolType::MoveExactlyTwoDice,
+    ToolType::MoveUpToTwoDiceMatchingColor,
+    ToolType::DraftTwoDice,
     ToolType::PlaceIgnoringAdjacency,
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardMove {
+    pub from: (usize, usize),
+    pub to: (usize, usize),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolData {
@@ -60,20 +83,13 @@ pub enum ToolData {
         draft_idx: usize,
     },
     RerollAllDiceInPool,
-    MoveDieIgnoringColor {
-        from: (usize, usize),
-    },
-    MoveDieIgnoringValue {
-        from: (usize, usize),
-    },
-    MoveExactlyTwoDice {
-        from: [(usize, usize); 2],
-        to: [(usize, usize); 2],
-    },
+    MoveDieIgnoringColor(BoardMove),
+    MoveDieIgnoringValue(BoardMove),
+    MoveExactlyTwoDice([BoardMove; 2]),
     MoveUpToTwoDiceMatchingColor {
-        from: [(usize, usize); 2],
-        to: [(usize, usize); 2],
-        round_idx: (usize, usize),
+        first: BoardMove,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        second: Option<BoardMove>,
     },
     DraftTwoDice,
     PlaceIgnoringAdjacency,
@@ -91,18 +107,14 @@ impl ToolData {
                 ToolType::SwapDraftedDieWithBag
             }
             Self::RerollAllDiceInPool => ToolType::RerollAllDiceInPool,
-            Self::MoveDieIgnoringColor { .. } => ToolType::MoveDieIgnoringColor,
-            Self::MoveDieIgnoringValue { .. } => ToolType::MoveDieIgnoringValue,
-            Self::MoveExactlyTwoDice { .. } => ToolType::MoveExactlyTwoDice,
+            Self::MoveDieIgnoringColor(_) => ToolType::MoveDieIgnoringColor,
+            Self::MoveDieIgnoringValue(_) => ToolType::MoveDieIgnoringValue,
+            Self::MoveExactlyTwoDice(_) => ToolType::MoveExactlyTwoDice,
             Self::MoveUpToTwoDiceMatchingColor { .. } => {
                 ToolType::MoveUpToTwoDiceMatchingColor
             }
             Self::DraftTwoDice => ToolType::DraftTwoDice,
             Self::PlaceIgnoringAdjacency => ToolType::PlaceIgnoringAdjacency,
         }
-    }
-
-    pub fn matches_type(&self, tool_type: ToolType) -> bool {
-        self.tool_type() == tool_type
     }
 }

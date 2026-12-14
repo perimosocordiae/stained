@@ -1,8 +1,8 @@
 use crate::color::Dice;
 use crate::constants::{BOARD_COLS, BOARD_ROWS};
-use crate::game::{GameState, Player};
+use crate::game::{GameState, PlacementRules};
 use crate::tool::{ToolData, ToolType};
-use crate::turn::{ActionType, TurnAction, TurnPhase};
+use crate::turn::{TurnAction, TurnPhase};
 use blau_api::AiLevel;
 use rand::Rng;
 use rand::seq::IndexedRandom;
@@ -24,58 +24,57 @@ struct RandomAgent;
 impl Agent for RandomAgent {
     fn choose_action(&self, game: &GameState) -> TurnAction {
         let mut rng = rand::rng();
-        let me = game.current_player();
         match game.phase {
             TurnPhase::SelectTemplate => {
-                let idx = ActionType::SelectTemplate(
-                    rng.random_range(0..me.templates.len()),
-                );
-                TurnAction {
-                    idx,
-                    coords: None,
-                    tool: None,
-                }
+                let n = game.current_player().templates.len();
+                TurnAction::SelectTemplate(rng.random_range(0..n))
             }
             TurnPhase::FirstDraft | TurnPhase::SecondDraft => {
-                if let Some(&action) =
-                    all_valid_drafts(game, me).choose(&mut rng)
-                {
+                if let Some(&action) = all_valid_drafts(game).choose(&mut rng) {
                     action
                 } else if let Some(&action) =
-                    all_valid_tools(game, me).choose(&mut rng)
+                    all_valid_tools(game).choose(&mut rng)
                 {
                     action
                 } else {
-                    TurnAction::pass()
+                    TurnAction::Pass
                 }
             }
-            TurnPhase::GameOver => TurnAction::pass(),
+            TurnPhase::GameOver => TurnAction::Pass,
         }
     }
 }
 
 fn push_valid_placements(
-    player: &Player,
-    idx: ActionType,
+    game: &GameState,
+    draft_idx: usize,
+    face: Option<u8>,
     die: Dice,
     out: &mut Vec<TurnAction>,
 ) {
     for row in 0..BOARD_ROWS {
         for col in 0..BOARD_COLS {
-            if player.can_place_die((row, col), die).is_ok() {
-                out.push(TurnAction {
-                    idx,
-                    coords: Some((row, col)),
-                    tool: None,
+            if game.can_place_die((row, col), die).is_ok() {
+                out.push(TurnAction::DraftDie {
+                    draft_idx,
+                    coords: (row, col),
+                    face,
                 });
             }
         }
     }
 }
 
-fn all_valid_drafts(game: &GameState, player: &Player) -> Vec<TurnAction> {
+fn all_valid_drafts(game: &GameState) -> Vec<TurnAction> {
     let mut valid_drafts = Vec::new();
-    for (idx, &die) in game.draft_pool.iter().enumerate() {
+    let indices = match game.turn.locked_draft_idx {
+        Some(idx) => idx..idx + 1,
+        None => 0..game.draft_pool.len(),
+    };
+    for draft_idx in indices {
+        let Some(&die) = game.draft_pool.get(draft_idx) else {
+            continue;
+        };
         if die.face == 0 {
             for face in 1..=6 {
                 let wild = Dice {
@@ -83,16 +82,18 @@ fn all_valid_drafts(game: &GameState, player: &Player) -> Vec<TurnAction> {
                     face,
                 };
                 push_valid_placements(
-                    player,
-                    ActionType::DraftDie(idx, Some(face)),
+                    game,
+                    draft_idx,
+                    Some(face),
                     wild,
                     &mut valid_drafts,
                 );
             }
         } else {
             push_valid_placements(
-                player,
-                ActionType::DraftDie(idx, None),
+                game,
+                draft_idx,
+                None,
                 die,
                 &mut valid_drafts,
             );
@@ -101,32 +102,31 @@ fn all_valid_drafts(game: &GameState, player: &Player) -> Vec<TurnAction> {
     valid_drafts
 }
 
-fn all_valid_tools(game: &GameState, player: &Player) -> Vec<TurnAction> {
+fn all_valid_tools(game: &GameState) -> Vec<TurnAction> {
     let mut options = Vec::new();
-    for (idx, tool) in game.tools.iter().enumerate() {
-        if player.can_use_tool(tool, game.phase).is_err() {
+    if game.turn.used_tool {
+        return options;
+    }
+    let player = game.current_player();
+    for tool in &game.tools {
+        if game.can_use_tool(tool).is_err() {
             continue;
         }
-        let action_idx = ActionType::UseTool(idx);
         match tool.tool_type {
             ToolType::FlipDraftedDie => {
                 for (draft_idx, die) in game.draft_pool.iter().enumerate() {
                     if die.face != 0 {
-                        options.push(TurnAction {
-                            idx: action_idx,
-                            coords: None,
-                            tool: Some(ToolData::FlipDraftedDie { draft_idx }),
-                        });
+                        options.push(TurnAction::UseTool(
+                            ToolData::FlipDraftedDie { draft_idx },
+                        ));
                     }
                 }
             }
             ToolType::RerollDraftedDie => {
                 for draft_idx in 0..game.draft_pool.len() {
-                    options.push(TurnAction {
-                        idx: action_idx,
-                        coords: None,
-                        tool: Some(ToolData::RerollDraftedDie { draft_idx }),
-                    });
+                    options.push(TurnAction::UseTool(
+                        ToolData::RerollDraftedDie { draft_idx },
+                    ));
                 }
             }
             ToolType::BumpDraftedDie => {
@@ -135,84 +135,95 @@ fn all_valid_tools(game: &GameState, player: &Player) -> Vec<TurnAction> {
                         continue;
                     }
                     if die.face < 6 {
-                        options.push(TurnAction {
-                            idx: action_idx,
-                            coords: None,
-                            tool: Some(ToolData::BumpDraftedDie {
+                        options.push(TurnAction::UseTool(
+                            ToolData::BumpDraftedDie {
                                 draft_idx,
                                 is_increment: true,
-                            }),
-                        });
+                            },
+                        ));
                     }
                     if die.face > 1 {
-                        options.push(TurnAction {
-                            idx: action_idx,
-                            coords: None,
-                            tool: Some(ToolData::BumpDraftedDie {
+                        options.push(TurnAction::UseTool(
+                            ToolData::BumpDraftedDie {
                                 draft_idx,
                                 is_increment: false,
-                            }),
-                        });
+                            },
+                        ));
                     }
                 }
             }
             ToolType::RerollAllDiceInPool => {
-                options.push(TurnAction {
-                    idx: action_idx,
-                    coords: None,
-                    tool: Some(ToolData::RerollAllDiceInPool),
-                });
+                options
+                    .push(TurnAction::UseTool(ToolData::RerollAllDiceInPool));
             }
             ToolType::PlaceIgnoringAdjacency => {
-                options.push(TurnAction {
-                    idx: action_idx,
-                    coords: None,
-                    tool: Some(ToolData::PlaceIgnoringAdjacency),
-                });
+                options.push(TurnAction::UseTool(
+                    ToolData::PlaceIgnoringAdjacency,
+                ));
+            }
+            ToolType::DraftTwoDice => {
+                options.push(TurnAction::UseTool(ToolData::DraftTwoDice));
             }
             ToolType::SwapDraftedDieWithRoundTrack => {
                 for draft_idx in 0..game.draft_pool.len() {
                     for (i, round_dice) in game.round_track.iter().enumerate() {
                         for j in 0..round_dice.len() {
-                            options.push(TurnAction {
-                                idx: action_idx,
-                                coords: None,
-                                tool: Some(
-                                    ToolData::SwapDraftedDieWithRoundTrack {
-                                        draft_idx,
-                                        round_idx: (i, j),
-                                    },
-                                ),
-                            });
+                            options.push(TurnAction::UseTool(
+                                ToolData::SwapDraftedDieWithRoundTrack {
+                                    draft_idx,
+                                    round_idx: (i, j),
+                                },
+                            ));
                         }
                     }
                 }
             }
             ToolType::SwapDraftedDieWithBag => {
                 for draft_idx in 0..game.draft_pool.len() {
-                    options.push(TurnAction {
-                        idx: action_idx,
-                        coords: None,
-                        tool: Some(ToolData::SwapDraftedDieWithBag {
-                            draft_idx,
-                        }),
-                    });
+                    options.push(TurnAction::UseTool(
+                        ToolData::SwapDraftedDieWithBag { draft_idx },
+                    ));
                 }
             }
             ToolType::MoveDieIgnoringColor => {
-                // TODO: Add MoveDieIgnoringColor tool options
+                let rules = PlacementRules {
+                    ignore_color_slot: true,
+                    ..Default::default()
+                };
+                for mv in player.valid_moves(rules) {
+                    options.push(TurnAction::UseTool(
+                        ToolData::MoveDieIgnoringColor(mv),
+                    ));
+                }
             }
             ToolType::MoveDieIgnoringValue => {
-                // TODO: Add MoveDieIgnoringValue tool options
+                let rules = PlacementRules {
+                    ignore_face_slot: true,
+                    ..Default::default()
+                };
+                for mv in player.valid_moves(rules) {
+                    options.push(TurnAction::UseTool(
+                        ToolData::MoveDieIgnoringValue(mv),
+                    ));
+                }
             }
             ToolType::MoveExactlyTwoDice => {
-                // TODO: Add MoveExactlyTwoDice tool options
+                for moves in player.valid_double_moves() {
+                    options.push(TurnAction::UseTool(
+                        ToolData::MoveExactlyTwoDice(moves),
+                    ));
+                }
             }
             ToolType::MoveUpToTwoDiceMatchingColor => {
-                // TODO: Add MoveUpToTwoDiceMatchingColor tool options
-            }
-            ToolType::DraftTwoDice => {
-                // TODO: Add DraftTwoDice tool options
+                let colors = game.round_track_colors();
+                for (first, second) in player.valid_color_moves(colors) {
+                    options.push(TurnAction::UseTool(
+                        ToolData::MoveUpToTwoDiceMatchingColor {
+                            first,
+                            second,
+                        },
+                    ));
+                }
             }
         }
     }
