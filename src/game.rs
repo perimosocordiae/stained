@@ -11,7 +11,7 @@ use rand::seq::IndexedRandom;
 use serde::{Deserialize, Serialize};
 
 type DynError = Box<dyn std::error::Error + Send + Sync>;
-type Board = [[BoardCell; BOARD_COLS]; BOARD_ROWS];
+pub type Board = [[BoardCell; BOARD_COLS]; BOARD_ROWS];
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PlacementRules {
@@ -142,11 +142,19 @@ impl GameState {
         colors
     }
     pub fn take_turn(&mut self, action: &TurnAction) -> Result<bool, DynError> {
+        let mut rng = rand::rng();
+        self.take_turn_with_rng(action, &mut rng)
+    }
+    pub fn take_turn_with_rng(
+        &mut self,
+        action: &TurnAction,
+        rng: &mut impl Rng,
+    ) -> Result<bool, DynError> {
         match self.phase {
             TurnPhase::SelectTemplate => {
                 if let TurnAction::SelectTemplate(idx) = *action {
                     self.players[self.curr_player_idx].select_template(idx)?;
-                    self.advance_turn();
+                    self.advance_turn(rng);
                 } else {
                     return Err("Invalid action: must select a template".into());
                 }
@@ -165,15 +173,15 @@ impl GameState {
                 } => {
                     self.handle_draft_die(draft_idx, coords, face)?;
                     if self.turn.drafts_remaining == 0 {
-                        self.advance_turn();
+                        self.advance_turn(rng);
                     }
                 }
                 TurnAction::UseTool(data) => {
-                    self.handle_tool(data)?;
+                    self.handle_tool(data, rng)?;
                 }
                 TurnAction::Pass => {
-                    self.resolve_wildcards();
-                    self.advance_turn();
+                    self.resolve_wildcards(rng);
+                    self.advance_turn(rng);
                 }
             },
             TurnPhase::GameOver => return Err("Game is over".into()),
@@ -213,7 +221,11 @@ impl GameState {
         self.turn.drafts_remaining -= 1;
         Ok(())
     }
-    fn handle_tool(&mut self, data: ToolData) -> Result<(), DynError> {
+    fn handle_tool(
+        &mut self,
+        data: ToolData,
+        rng: &mut impl Rng,
+    ) -> Result<(), DynError> {
         let idx = self
             .tools
             .iter()
@@ -221,12 +233,9 @@ impl GameState {
             .ok_or("Tool is not available in this game")?;
         let tool = self.tools[idx];
         self.can_use_tool(&tool)?;
-        let mut rng = rand::rng();
         match data {
             ToolData::RerollAllDiceInPool => {
-                self.draft_pool
-                    .iter_mut()
-                    .for_each(|die| die.reroll(&mut rng));
+                self.draft_pool.iter_mut().for_each(|die| die.reroll(rng));
             }
             ToolData::PlaceIgnoringAdjacency => {
                 self.turn.ignore_adjacency = true;
@@ -250,7 +259,7 @@ impl GameState {
                 self.draft_pool
                     .get_mut(draft_idx)
                     .ok_or("Invalid draft index")?
-                    .reroll(&mut rng);
+                    .reroll(rng);
                 self.turn.locked_draft_idx = Some(draft_idx);
             }
             ToolData::BumpDraftedDie {
@@ -341,71 +350,67 @@ impl GameState {
         }
         Ok(())
     }
-    fn resolve_wildcards(&mut self) {
-        if self.draft_pool.iter().any(|die| die.face == 0) {
-            let mut rng = rand::rng();
-            for die in &mut self.draft_pool {
-                if die.face == 0 {
-                    die.reroll(&mut rng);
-                }
+    fn resolve_wildcards(&mut self, rng: &mut impl Rng) {
+        for die in &mut self.draft_pool {
+            if die.face == 0 {
+                die.reroll(rng);
             }
         }
     }
-    fn advance_turn(&mut self) {
+    fn advance_turn(&mut self, rng: &mut impl Rng) {
         self.turn = TurnState::default();
         match self.phase {
             TurnPhase::SelectTemplate => {
                 self.curr_player_idx = self.next_idx(self.curr_player_idx);
                 if self.curr_player_idx == self.start_player_idx {
-                    self.start_round();
+                    self.start_round(rng);
                 }
             }
             TurnPhase::FirstDraft => {
                 let next = self.next_idx(self.curr_player_idx);
                 if next == self.start_player_idx {
                     self.phase = TurnPhase::SecondDraft;
-                    self.skip_finished_second_drafts();
+                    self.skip_finished_second_drafts(rng);
                 } else {
                     self.curr_player_idx = next;
                 }
             }
             TurnPhase::SecondDraft => {
                 if self.curr_player_idx == self.start_player_idx {
-                    self.end_round();
+                    self.end_round(rng);
                 } else {
                     self.curr_player_idx = self.prev_idx(self.curr_player_idx);
-                    self.skip_finished_second_drafts();
+                    self.skip_finished_second_drafts(rng);
                 }
             }
             TurnPhase::GameOver => {}
         }
     }
-    fn skip_finished_second_drafts(&mut self) {
+    fn skip_finished_second_drafts(&mut self, rng: &mut impl Rng) {
         while self.players[self.curr_player_idx].skip_second_draft {
             self.players[self.curr_player_idx].skip_second_draft = false;
             if self.curr_player_idx == self.start_player_idx {
-                self.end_round();
+                self.end_round(rng);
                 return;
             }
             self.curr_player_idx = self.prev_idx(self.curr_player_idx);
         }
     }
-    fn start_round(&mut self) {
-        let mut rng = rand::rng();
+    fn start_round(&mut self, rng: &mut impl Rng) {
         self.draft_pool = self
             .dice_bag
             .split_off(self.dice_bag.len() - self.pool_size())
             .into_iter()
-            .map(|color| Dice::roll(color, &mut rng))
+            .map(|color| Dice::roll(color, rng))
             .collect();
         self.phase = TurnPhase::FirstDraft;
     }
-    fn end_round(&mut self) {
+    fn end_round(&mut self, rng: &mut impl Rng) {
         self.finish_round();
         if self.round_track.len() >= NUM_ROUNDS {
             self.phase = TurnPhase::GameOver;
         } else {
-            self.start_round();
+            self.start_round(rng);
         }
     }
     fn finish_round(&mut self) {
@@ -454,6 +459,46 @@ impl GameState {
             }
         }
     }
+    /// Reconstructs hidden state (`dice_bag` and opponent secrets) randomly
+    /// from public information only, for fair Monte Carlo rollouts.
+    pub fn determinize(&mut self, me: usize, rng: &mut impl Rng) {
+        let mut seen = [0usize; NUM_COLORS];
+        for player in &self.players {
+            for cell in player.board.iter().flatten() {
+                if let Some(die) = cell.die {
+                    seen[die.color as usize] += 1;
+                }
+            }
+        }
+        for die in &self.draft_pool {
+            seen[die.color as usize] += 1;
+        }
+        for die in self.round_track.iter().flatten() {
+            seen[die.color as usize] += 1;
+        }
+        self.dice_bag.clear();
+        for color in ALL_COLORS {
+            let rem = DICE_PER_COLOR.saturating_sub(seen[color as usize]);
+            for _ in 0..rem {
+                self.dice_bag.push(color);
+            }
+        }
+        self.dice_bag.shuffle(rng);
+
+        if let Some(my_player) = self.players.get(me) {
+            let my_secret = my_player.secret;
+            let mut other_colors: Vec<Color> =
+                ALL_COLORS.into_iter().filter(|&c| c != my_secret).collect();
+            other_colors.shuffle(rng);
+            let mut ci = 0;
+            for (i, player) in self.players.iter_mut().enumerate() {
+                if i != me && ci < other_colors.len() {
+                    player.secret = other_colors[ci];
+                    ci += 1;
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -478,6 +523,24 @@ impl Player {
         }
         self.templates.clear();
         Ok(())
+    }
+    pub fn tokens(&self) -> u8 {
+        self.tokens
+    }
+    pub fn board(&self) -> &Board {
+        &self.board
+    }
+    pub fn secret(&self) -> Color {
+        self.secret
+    }
+    pub fn skip_second_draft(&self) -> bool {
+        self.skip_second_draft
+    }
+    pub fn score(
+        &self,
+        objectives: &[Objective; NUM_OBJECTIVES],
+    ) -> ScoreBreakdown {
+        self.calculate_score(objectives)
     }
     pub fn pretty_print(&self) {
         println!("Tokens: {}", self.tokens);
@@ -640,7 +703,7 @@ impl Player {
     }
 }
 
-fn can_place_on_board(
+pub fn can_place_on_board(
     board: &Board,
     coords: (usize, usize),
     die: Dice,
@@ -694,7 +757,7 @@ fn can_place_on_board(
     Ok(())
 }
 
-fn apply_board_move(
+pub fn apply_board_move(
     board: &mut Board,
     mv: BoardMove,
     rules: PlacementRules,

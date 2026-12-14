@@ -45,7 +45,9 @@ fn run_game(args: &Args) -> Option<RunInfo> {
             println!("P{}: {:?}", g.curr_player_idx, g.phase);
             g.current_player().pretty_print();
         }
-        let act = ais[g.curr_player_idx].choose_action(&g);
+        let mut view = g.clone();
+        view.redact_secrets(g.curr_player_idx);
+        let act = ais[g.curr_player_idx].choose_action(&view);
         if !args.quiet {
             println!(" {act:?}");
         }
