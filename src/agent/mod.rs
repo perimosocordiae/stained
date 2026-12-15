@@ -11,7 +11,7 @@ use blau_api::AiLevel;
 use eval::EvalCtx;
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
-use rand::{Rng, SeedableRng};
+use rand::{Rng, RngExt, SeedableRng};
 
 pub trait Agent {
     fn choose_action(&self, game: &GameState) -> TurnAction;

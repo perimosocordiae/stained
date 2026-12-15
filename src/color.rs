@@ -1,5 +1,5 @@
 use crate::constants::NUM_COLORS;
-use rand::Rng;
+use rand::{Rng, RngExt};
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 use std::str::FromStr;

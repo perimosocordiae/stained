@@ -5,9 +5,9 @@ use crate::objective::{ALL_OBJECTIVES, Objective};
 use crate::template::{ALL_BOARD_TEMPLATES, BoardTemplate, Slot};
 use crate::tool::{ALL_TOOL_TYPES, BoardMove, Tool, ToolData};
 use crate::turn::{TurnAction, TurnPhase, TurnState};
-use rand::Rng;
 use rand::prelude::SliceRandom;
 use rand::seq::IndexedRandom;
+use rand::{Rng, RngExt};
 use serde::{Deserialize, Serialize};
 
 type DynError = Box<dyn std::error::Error + Send + Sync>;
@@ -49,13 +49,13 @@ impl GameState {
 
         let start_player_idx = rng.random_range(0..num_players);
         let player_templates: Vec<_> = ALL_BOARD_TEMPLATES
-            .choose_multiple(&mut rng, num_players * 2)
+            .sample(&mut rng, num_players * 2)
             .collect();
         if player_templates.len() != num_players * 2 {
             return Err("Not enough templates for this many players".into());
         }
         let players = ALL_COLORS
-            .choose_multiple(&mut rng, num_players)
+            .sample(&mut rng, num_players)
             .zip(player_templates.as_chunks::<2>().0)
             .map(|(secret, templates)| Player {
                 tokens: 0,
@@ -69,14 +69,13 @@ impl GameState {
             })
             .collect();
 
-        let mut tool_types =
-            ALL_TOOL_TYPES.choose_multiple(&mut rng, NUM_TOOLS);
+        let mut tool_types = ALL_TOOL_TYPES.sample(&mut rng, NUM_TOOLS);
         let tools = std::array::from_fn(|_| Tool {
             tool_type: *tool_types.next().unwrap(),
             cost: 1,
         });
         let mut objective_iter =
-            ALL_OBJECTIVES.choose_multiple(&mut rng, NUM_OBJECTIVES);
+            ALL_OBJECTIVES.sample(&mut rng, NUM_OBJECTIVES);
         let objectives =
             std::array::from_fn(|_| *objective_iter.next().unwrap());
 
